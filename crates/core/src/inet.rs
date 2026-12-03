@@ -3,7 +3,7 @@
 use duckdb_neo::{
     AsDuckDB, DuckDBType, Error, Result,
     cast::{CastFunctionBuilder, CastFunctionCallbacks, CastMode},
-    connection::{Context, FFILink},
+    connection::{Context, HasFactory},
     custom_type::CustomType,
     error::DuckDBError,
     extension::Extension,
@@ -34,7 +34,7 @@ pub(crate) struct InetStorage {
 }
 
 /// The `INET` logical type.
-pub(crate) fn logical_type<C: FFILink + ?Sized>(link: &C) -> Result<LogicalType> {
+pub(crate) fn logical_type<C: HasFactory + ?Sized>(link: &C) -> Result<LogicalType> {
     InetStorage::logical_type(link)?.with_alias(link, "INET")
 }
 

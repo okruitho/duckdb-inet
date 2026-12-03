@@ -9,6 +9,7 @@ publish = false
 [workspace]
 
 [dev-dependencies]
-duckdb-neo = "=0.20001.0"
+# Links the DuckDB build in DUCKDB_LIB_DIR (see .cargo/config.toml) rather than downloading a release.
+duckdb-neo = { git = "https://github.com/okruitho/duckdb-rs", branch = "neo-to-2.1", default-features = false, features = ["buildtime-bindgen"] }
 ipnet = "2"
 tempfile = "3"

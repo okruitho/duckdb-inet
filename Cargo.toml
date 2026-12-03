@@ -9,7 +9,9 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-duckdb-neo = { version = "=0.20001.0", features = ["build-extension"] }
+# The neo-to-2.1 branch follows DuckDB's development branch, ahead of its bundled bindings, so the bindings are
+# generated from the headers of the DuckDB checkout that .cargo/config.toml points at.
+duckdb-neo = { git = "https://github.com/okruitho/duckdb-rs", branch = "neo-to-2.1", default-features = false, features = ["build-extension", "buildtime-bindgen"] }
 inet_core = { path = "crates/core" }
 
 [profile.release]

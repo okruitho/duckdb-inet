@@ -1,7 +1,8 @@
 # DuckDB inet extension
 
 Adds the `INET` type for IPv4 and IPv6 addresses with an optional network prefix, and HTML escaping functions.
-The extension is written in Rust on [`duckdb-neo`](https://crates.io/crates/duckdb-neo), using DuckDB's v2 C API.
+The extension is written in Rust on [`duckdb-neo`](https://github.com/okruitho/duckdb-rs/tree/neo-to-2.1/crates/duckdb-neo)
+(the `neo-to-2.1` branch), using DuckDB's v2 C API.
 
 ```sql
 SELECT '192.168.1.5/24'::INET AS ip, host(ip), family(ip), netmask(ip), network(ip), broadcast(ip);
@@ -32,22 +33,32 @@ address and prefix length.
 - `crates/wasm` (`inet_wasm`): the Wasm build (`staticlib`).
 - `test/integration`: Rust tests that load the built extension into DuckDB through `duckdb-neo`, comparing
   against the `ipnet` crate. A separate Cargo workspace, since it links DuckDB instead of being loaded by it.
+- `scripts/run_sql_tests.py`: runs `test/sql` with the test runner of the DuckDB checkout, loading the extension.
 - `scripts/generate_html_entities.py`: regenerates `crates/core/src/html/entities.rs` from `scripts/html_entities.json`.
 
 ## Building
 
-Clone with submodules, then configure once and build. Building needs Rust, Python 3 (with `venv`) and Make.
+The `neo-to-2.1` branch of duckdb-neo follows DuckDB's development branch, so the extension targets a DuckDB commit
+rather than a release: `TARGET_DUCKDB_VERSION` in the `Makefile`. Its bindings are generated from the headers of a
+DuckDB checkout at that commit, and the tests run against that checkout's `make reldebug` build. The build looks for
+the checkout in `duckdb/` inside this repository, then next to it in `../duckdb`; set `DUCKDB_SOURCE_DIR` and
+`DUCKDB_BUILD_DIR` to use another (`.cargo/config.toml` holds the defaults for plain `cargo` commands, which
+`DUCKDB_INCLUDE_DIR` and `DUCKDB_LIB_DIR` override).
+
+Clone with submodules, then configure once and build. Building needs Rust, libclang, Python 3 (with `venv`) and Make.
 
 ```shell
+git clone https://github.com/duckdb/duckdb ../duckdb
+git -C ../duckdb checkout 17c33f61e2 && make -C ../duckdb reldebug
 make configure
 make release      # or: make debug
 ```
 
-The extension is written to `build/release/inet.duckdb_extension`. It is built against the C API of DuckDB
-`TARGET_DUCKDB_VERSION` (see `Makefile`) and only loads into that exact version:
+The extension is written to `build/release/inet.duckdb_extension`. It only loads into the exact DuckDB build of
+`TARGET_DUCKDB_VERSION`:
 
 ```shell
-duckdb -unsigned -cmd "LOAD '$PWD/build/release/inet.duckdb_extension';"
+../duckdb/build/reldebug/duckdb -unsigned -cmd "LOAD '$PWD/build/release/inet.duckdb_extension';"
 ```
 
 ## Benchmarking
@@ -65,11 +76,12 @@ The reference baseline was built from `inet-rust` at `3fa829c` with the same rel
 profile (LTO enabled), using the published bindings. The script alternates isolated processes over
 seven rounds, checks matching query results, and reports medians and min/max on one million rows.
 Each query runs once to warm up before timing; data setup is excluded and DuckDB uses one thread.
-Do not run builds or tests alongside it.
+Do not run builds or tests alongside it. The script loads the extensions into the `duckdb` Python package, which
+must be a build of `TARGET_DUCKDB_VERSION`; no wheel exists while that is a development commit.
 
 ## Testing
 
 ```shell
 cargo test --workspace   # unit tests
-make test_release        # SQL logic tests in test/sql and test/integration, or make test_debug
+make test_release        # test/sql with DuckDB's test runner, then test/integration; or make test_debug
 ```
