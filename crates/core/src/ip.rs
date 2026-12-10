@@ -103,7 +103,10 @@ impl IpAddress {
     /// The same address as a single host, without a network prefix.
     #[must_use]
     pub fn host(self) -> Self {
-        self.with_prefix(self.family.bits())
+        Self {
+            prefix: self.family.bits(),
+            ..self
+        }
     }
 
     /// The mask selecting the network bits, such as `255.255.255.0/24`.
@@ -169,10 +172,6 @@ impl IpAddress {
 
     fn with_address(self, address: u128) -> Self {
         Self { address, ..self }
-    }
-
-    fn with_prefix(self, prefix: u8) -> Self {
-        Self { prefix, ..self }
     }
 }
 

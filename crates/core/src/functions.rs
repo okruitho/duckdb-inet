@@ -76,18 +76,17 @@ fn subtract(args: &VectorCollection, output: Vector<'_, InetStorage>) -> Result<
     offset_inet(args, output, IpAddress::checked_sub)
 }
 
-fn contained_by(args: &VectorCollection, output: Vector<'_, bool>) -> Result<()> {
+fn is_subnet_of<const NETWORK_FIRST: bool>(
+    args: &VectorCollection,
+    output: Vector<'_, bool>,
+) -> Result<()> {
     let input = binary::<InetStorage, InetStorage>(args)?;
-    rows::write_values(output, zip(&input), |(inet, network)| {
-        Ok(Some(
-            IpAddress::try_from(inet)?.is_subnet_of(IpAddress::try_from(network)?),
-        ))
-    })
-}
-
-fn contains(args: &VectorCollection, output: Vector<'_, bool>) -> Result<()> {
-    let input = binary::<InetStorage, InetStorage>(args)?;
-    rows::write_values(output, zip(&input), |(network, inet)| {
+    rows::write_values(output, zip(&input), |(first, second)| {
+        let (inet, network) = if NETWORK_FIRST {
+            (second, first)
+        } else {
+            (first, second)
+        };
         Ok(Some(
             IpAddress::try_from(inet)?.is_subnet_of(IpAddress::try_from(network)?),
         ))
@@ -200,7 +199,7 @@ pub(crate) fn register(extension: &Extension) -> Result<()> {
             description,
             vec![inet_param("inet"), inet_param("network")],
             &boolean,
-            contained_by,
+            is_subnet_of::<false>,
         )?;
     }
     for name in [">>=", "subnet_contains_or_equals"] {
@@ -211,7 +210,7 @@ pub(crate) fn register(extension: &Extension) -> Result<()> {
             description,
             vec![inet_param("network"), inet_param("inet")],
             &boolean,
-            contains,
+            is_subnet_of::<true>,
         )?;
     }
 

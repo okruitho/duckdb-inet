@@ -267,6 +267,13 @@ impl Rng {
     }
 }
 
+fn ip_addr(bits: u32, address: u128) -> IpAddr {
+    match bits {
+        32 => IpAddr::V4(Ipv4Addr::from(address as u32)),
+        _ => IpAddr::V6(Ipv6Addr::from(address)),
+    }
+}
+
 struct Case {
     text: String,
     delta: i128,
@@ -276,10 +283,7 @@ struct Case {
 
 impl Case {
     fn ip(&self, address: u128) -> IpAddr {
-        match self.network {
-            IpNet::V4(_) => IpAddr::V4(Ipv4Addr::from(address as u32)),
-            IpNet::V6(_) => IpAddr::V6(Ipv6Addr::from(address)),
-        }
+        ip_addr(u32::from(self.network.max_prefix_len()), address)
     }
 }
 
@@ -301,10 +305,7 @@ fn generate_cases() -> Vec<Case> {
                 -(address.min(1000) as i128),
                 (max - address).min(1000) as i128,
             );
-            let ip = match bits {
-                32 => IpAddr::V4(Ipv4Addr::from(address as u32)),
-                _ => IpAddr::V6(Ipv6Addr::from(address)),
-            };
+            let ip = ip_addr(bits, address);
             cases.push(Case {
                 text: format!("{ip}/{prefix}"),
                 delta,
