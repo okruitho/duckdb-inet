@@ -21,6 +21,25 @@ const IPV6: u8 = 2;
 /// Flipping the top bit of IPv6 addresses makes the signed `address` sort like the unsigned address.
 const IPV6_SORT_BIT: u128 = 1 << 127;
 
+/// Two's complement bits of a `HUGEINT`; the orphan rule rules out `From<u128> for HugeInt`.
+pub(crate) trait HugeIntBits {
+    fn from_bits(bits: u128) -> Self;
+    fn bits(&self) -> u128;
+}
+
+impl HugeIntBits for HugeInt {
+    fn from_bits(bits: u128) -> Self {
+        HugeInt {
+            lower: bits as u64,
+            upper: (bits >> 64) as i64,
+        }
+    }
+
+    fn bits(&self) -> u128 {
+        u128::from(self.upper as u64) << 64 | u128::from(self.lower)
+    }
+}
+
 /// The physical layout of an `INET` value. Its `DuckDBType` is the bare `STRUCT`; [`logical_type`]
 /// adds the `INET` alias.
 ///
@@ -46,10 +65,7 @@ impl From<IpAddress> for InetStorage {
         };
         InetStorage {
             ip_type,
-            address: HugeInt {
-                lower: bits as u64,
-                upper: (bits >> 64) as i64,
-            },
+            address: HugeInt::from_bits(bits),
             mask: ip.prefix().into(),
         }
     }
@@ -64,9 +80,7 @@ impl TryFrom<InetStorageRef<&u8, &HugeInt, &u16>> for IpAddress {
             Some(&IPV6) => (Family::V6, IPV6_SORT_BIT),
             _ => return Err(Error::invalid_input("Invalid IP address type")),
         };
-        let address = inet.address.map(|address| {
-            (u128::from(address.upper as u64) << 64 | u128::from(address.lower)) ^ sort_bit
-        });
+        let address = inet.address.map(|address| address.bits() ^ sort_bit);
         let prefix = inet.mask.and_then(|mask| u8::try_from(*mask).ok());
         address
             .zip(prefix)

@@ -12,7 +12,7 @@ use duckdb_neo::{
 };
 
 use crate::html;
-use crate::inet::{self, InetStorage};
+use crate::inet::{self, HugeIntBits, InetStorage};
 use crate::ip::{IpAddress, OffsetError};
 use crate::rows::{self, binary, unary, zip};
 
@@ -60,7 +60,7 @@ fn offset_inet(
 ) -> Result<()> {
     let input = binary::<InetStorage, HugeInt>(args)?;
     rows::write_values(output, zip(&input), |(inet, offset)| {
-        let offset = i128::from(offset.upper) << 64 | i128::from(offset.lower);
+        let offset = offset.bits() as i128;
         Ok(Some(InetStorage::from(f(
             IpAddress::try_from(inet)?,
             offset,
