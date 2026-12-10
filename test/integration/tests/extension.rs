@@ -117,66 +117,73 @@ const DATABASE_VARIABLE: &str = "INET_TEST_DATABASE";
 fn restart_and_nested_storage() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("inet.db");
-    {
-        let connection = open(on_disk(&path), true);
-        execute(&connection, "CREATE TABLE addresses(id INTEGER, ip INET)");
-        let values = STORED_VALUES
-            .iter()
-            .enumerate()
-            .map(|(id, value)| match value {
-                Some(value) => format!("({id}, '{value}')"),
-                None => format!("({id}, NULL)"),
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        execute(
-            &connection,
-            &format!("INSERT INTO addresses VALUES {values}"),
-        );
-        execute(
-            &connection,
-            "CREATE VIEW iview AS SELECT INET '127.0.0000.1' AS ip",
-        );
-        execute(
-            &connection,
-            "CREATE TABLE nested AS SELECT list(ip ORDER BY id) AS ips FROM addresses",
-        );
-        execute(&connection, "CHECKPOINT");
-    }
-
-    let expected = STORED_VALUES.map(|value| value.map(str::to_owned));
+    write_stored_values(&path);
     for _ in 0..2 {
-        let connection = open(on_disk(&path), true);
-        assert_eq!(
-            column(&connection, "SELECT ip FROM addresses ORDER BY id"),
-            expected
-        );
-        assert_eq!(
-            column(&connection, "SELECT ip FROM iview"),
-            [Some("127.0.0.1".to_owned())]
-        );
-        assert_eq!(
-            column(&connection, "SELECT unnest(ips) FROM nested"),
-            expected
-        );
-        let hosts = expected
-            .iter()
-            .step_by(2)
-            .map(|value| {
-                value
-                    .as_deref()
-                    .map(|value| value.split('/').next().unwrap().to_owned())
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            column(
-                &connection,
-                "SELECT host(ip) FROM addresses WHERE id % 2 = 0 ORDER BY id"
-            ),
-            hosts
-        );
+        assert_stored_values(&open(on_disk(&path), true));
     }
+    read_in_fresh_process(&path);
+}
 
+fn write_stored_values(path: &Path) {
+    let connection = open(on_disk(path), true);
+    execute(&connection, "CREATE TABLE addresses(id INTEGER, ip INET)");
+    let values = STORED_VALUES
+        .iter()
+        .enumerate()
+        .map(|(id, value)| match value {
+            Some(value) => format!("({id}, '{value}')"),
+            None => format!("({id}, NULL)"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    execute(
+        &connection,
+        &format!("INSERT INTO addresses VALUES {values}"),
+    );
+    execute(
+        &connection,
+        "CREATE VIEW iview AS SELECT INET '127.0.0000.1' AS ip",
+    );
+    execute(
+        &connection,
+        "CREATE TABLE nested AS SELECT list(ip ORDER BY id) AS ips FROM addresses",
+    );
+    execute(&connection, "CHECKPOINT");
+}
+
+fn assert_stored_values(connection: &Connection) {
+    let expected = STORED_VALUES.map(|value| value.map(str::to_owned));
+    assert_eq!(
+        column(connection, "SELECT ip FROM addresses ORDER BY id"),
+        expected
+    );
+    assert_eq!(
+        column(connection, "SELECT ip FROM iview"),
+        [Some("127.0.0.1".to_owned())]
+    );
+    assert_eq!(
+        column(connection, "SELECT unnest(ips) FROM nested"),
+        expected
+    );
+    let hosts = expected
+        .iter()
+        .step_by(2)
+        .map(|value| {
+            value
+                .as_deref()
+                .map(|value| value.split('/').next().unwrap().to_owned())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        column(
+            connection,
+            "SELECT host(ip) FROM addresses WHERE id % 2 = 0 ORDER BY id"
+        ),
+        hosts
+    );
+}
+
+fn read_in_fresh_process(path: &Path) {
     let status = Command::new(env::current_exe().unwrap())
         .args([
             "--exact",
@@ -184,7 +191,7 @@ fn restart_and_nested_storage() {
             "--ignored",
             "--quiet",
         ])
-        .env(DATABASE_VARIABLE, &path)
+        .env(DATABASE_VARIABLE, path)
         .env("INET_EXTENSION", extension())
         .status()
         .unwrap();
@@ -339,21 +346,7 @@ fn parse_host(text: &Option<String>) -> IpAddr {
 fn randomized_ip_operations_and_selected_vectors() {
     let cases = generate_cases();
     let connection = open(StorageLocation::InMemory, true);
-    execute(
-        &connection,
-        "CREATE TABLE cases(id INTEGER, text VARCHAR, delta HUGEINT)",
-    );
-    let values = cases
-        .iter()
-        .enumerate()
-        .map(|(id, case)| format!("({id}, '{}', {})", case.text, case.delta))
-        .collect::<Vec<_>>()
-        .join(", ");
-    execute(&connection, &format!("INSERT INTO cases VALUES {values}"));
-    execute(
-        &connection,
-        "CREATE TABLE parsed AS SELECT id, text::INET AS ip, delta FROM cases",
-    );
+    load_cases(&connection, &cases);
 
     let select = "SELECT id, ip, family(ip), host(ip), host(network(ip)), host(broadcast(ip)), host(netmask(ip)),
         host(ip + delta), (ip::STRUCT(ip_type UTINYINT, address HUGEINT, mask USMALLINT)).address,
@@ -375,31 +368,7 @@ fn randomized_ip_operations_and_selected_vectors() {
             .collect::<Vec<_>>();
         assert_eq!(row_ids, ids);
         for (row, id) in rows.iter().zip(ids) {
-            let case = &cases[id];
-            let network = case.network;
-            let text = |column: usize| row[column].as_deref().unwrap();
-            assert_eq!(parse_network(text(1)), network, "{}", case.text);
-            let (version, stored) = match network {
-                IpNet::V4(_) => ("4", case.address as i128),
-                IpNet::V6(_) => ("6", (case.address ^ 1 << 127) as i128),
-            };
-            assert_eq!(text(2), version);
-            assert_eq!(parse_host(&row[3]), case.ip(case.address));
-            assert_eq!(parse_host(&row[4]), network.network(), "{}", case.text);
-            assert_eq!(parse_host(&row[5]), network.broadcast(), "{}", case.text);
-            assert_eq!(parse_host(&row[6]), network.netmask(), "{}", case.text);
-            let shifted = case.address.checked_add_signed(case.delta).unwrap();
-            assert_eq!(
-                parse_host(&row[7]),
-                case.ip(shifted),
-                "{} + {}",
-                case.text,
-                case.delta
-            );
-            assert_eq!(text(8), stored.to_string());
-            assert_eq!(text(9), network.prefix_len().to_string());
-            assert_eq!([text(10), text(11), text(12)], ["true"; 3], "{}", case.text);
-            assert_eq!(text(13), network.prefix_len().to_string());
+            assert_case_row(row, &cases[id]);
         }
     }
 
@@ -410,9 +379,57 @@ fn randomized_ip_operations_and_selected_vectors() {
         ),
         [cases.len().to_string()]
     );
+    assert_pairs(&connection, &cases);
+}
 
+fn load_cases(connection: &Connection, cases: &[Case]) {
+    execute(
+        connection,
+        "CREATE TABLE cases(id INTEGER, text VARCHAR, delta HUGEINT)",
+    );
+    let values = cases
+        .iter()
+        .enumerate()
+        .map(|(id, case)| format!("({id}, '{}', {})", case.text, case.delta))
+        .collect::<Vec<_>>()
+        .join(", ");
+    execute(connection, &format!("INSERT INTO cases VALUES {values}"));
+    execute(
+        connection,
+        "CREATE TABLE parsed AS SELECT id, text::INET AS ip, delta FROM cases",
+    );
+}
+
+fn assert_case_row(row: &[Option<String>], case: &Case) {
+    let network = case.network;
+    let text = |column: usize| row[column].as_deref().unwrap();
+    assert_eq!(parse_network(text(1)), network, "{}", case.text);
+    let (version, stored) = match network {
+        IpNet::V4(_) => ("4", case.address as i128),
+        IpNet::V6(_) => ("6", (case.address ^ 1 << 127) as i128),
+    };
+    assert_eq!(text(2), version);
+    assert_eq!(parse_host(&row[3]), case.ip(case.address));
+    assert_eq!(parse_host(&row[4]), network.network(), "{}", case.text);
+    assert_eq!(parse_host(&row[5]), network.broadcast(), "{}", case.text);
+    assert_eq!(parse_host(&row[6]), network.netmask(), "{}", case.text);
+    let shifted = case.address.checked_add_signed(case.delta).unwrap();
+    assert_eq!(
+        parse_host(&row[7]),
+        case.ip(shifted),
+        "{} + {}",
+        case.text,
+        case.delta
+    );
+    assert_eq!(text(8), stored.to_string());
+    assert_eq!(text(9), network.prefix_len().to_string());
+    assert_eq!([text(10), text(11), text(12)], ["true"; 3], "{}", case.text);
+    assert_eq!(text(13), network.prefix_len().to_string());
+}
+
+fn assert_pairs(connection: &Connection, cases: &[Case]) {
     let pairs = query(
-        &connection,
+        connection,
         "SELECT a.id, b.id, a.ip <<= b.ip, a.ip >>= b.ip,
             subnet_contained_by_or_equals(a.ip, b.ip), subnet_contains_or_equals(a.ip, b.ip)
          FROM parsed a JOIN parsed b ON b.id = (a.id * 13 + 7) % 5000",
