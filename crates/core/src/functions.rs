@@ -185,6 +185,7 @@ fn register_offset_operators(extension: &Extension, inet: &LogicalType) -> Resul
             FunctionParameter::new::<i128>("offset"),
         ]
     };
+
     register_scalar(
         extension,
         "+",
@@ -235,6 +236,7 @@ fn register_subnet_operators(extension: &Extension, inet: &LogicalType) -> Resul
 fn register_html_functions(extension: &Extension) -> Result<()> {
     let varchar = String::logical_type(extension)?;
     let text_param = || FunctionParameter::new::<String>("text");
+
     register_scalar(
         extension,
         "html_escape",

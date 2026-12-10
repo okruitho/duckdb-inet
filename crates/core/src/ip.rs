@@ -381,8 +381,8 @@ fn write_ipv6(f: &mut fmt::Formatter<'_>, address: u128) -> fmt::Result {
         std::array::from_fn(|index| (address >> (16 * (IPV6_GROUPS - 1 - index))) as u16);
 
     let zeros = longest_zero_run(&groups);
-    let embeds_ipv4 = embeds_ipv4(&groups, &zeros);
-    let hex_groups = if embeds_ipv4 { 6 } else { IPV6_GROUPS };
+    let ipv4_tail = embeds_ipv4(&groups, &zeros);
+    let hex_groups = if ipv4_tail { 6 } else { IPV6_GROUPS };
 
     let mut index = 0;
     while index < hex_groups {
@@ -397,7 +397,7 @@ fn write_ipv6(f: &mut fmt::Formatter<'_>, address: u128) -> fmt::Result {
         write!(f, "{:x}", groups[index])?;
         index += 1;
     }
-    if embeds_ipv4 {
+    if ipv4_tail {
         if hex_groups != zeros.end {
             f.write_str(":")?;
         }
