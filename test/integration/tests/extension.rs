@@ -218,18 +218,19 @@ fn legacy_physical_layout_fixture() {
             "CREATE TABLE fixture(id INTEGER, ip STRUCT(ip_type UTINYINT, address HUGEINT, mask USMALLINT))",
         );
         let rows = [
-            (1, 2_130_706_433_i128, 32),
+            (1_u8, 2_130_706_433_i128, 32_u16),
             (2, i128::MIN + 1, 128),
             (2, 0, 64),
             (2, i128::MAX, 128),
         ];
-        for (id, (ip_type, address, mask)) in rows.into_iter().enumerate() {
-            execute(
-                &connection,
-                &format!(
-                    "INSERT INTO fixture VALUES ({id}, {{'ip_type': {ip_type}, 'address': '{address}'::HUGEINT, 'mask': {mask}}})"
-                ),
-            );
+        let insert = "INSERT INTO fixture VALUES ($1, {'ip_type': $2, 'address': $3, 'mask': $4})";
+        for (id, (ip_type, address, mask)) in (0_i32..).zip(rows) {
+            connection
+                .execute(
+                    insert,
+                    Parameters::positional(&[&id, &ip_type, &address, &mask]),
+                )
+                .unwrap_or_else(|error| panic!("{insert}: {error}"));
         }
     }
     let connection = open(on_disk(&path), true);
