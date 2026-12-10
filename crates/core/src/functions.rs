@@ -12,7 +12,7 @@ use duckdb_neo::{
 };
 
 use crate::html;
-use crate::inet::{self, InetStorage};
+use crate::inet::{self, HugeIntBits, InetStorage};
 use crate::ip::{IpAddress, OffsetError};
 use crate::rows::{self, binary, unary, zip};
 
@@ -60,7 +60,7 @@ fn offset_inet(
 ) -> Result<()> {
     let input = binary::<InetStorage, HugeInt>(args)?;
     rows::write_values(output, zip(&input), |(inet, offset)| {
-        let offset = i128::from(offset.upper) << 64 | i128::from(offset.lower);
+        let offset = offset.bits() as i128;
         Ok(Some(InetStorage::from(f(
             IpAddress::try_from(inet)?,
             offset,
@@ -76,18 +76,17 @@ fn subtract(args: &VectorCollection, output: Vector<'_, InetStorage>) -> Result<
     offset_inet(args, output, IpAddress::checked_sub)
 }
 
-fn contained_by(args: &VectorCollection, output: Vector<'_, bool>) -> Result<()> {
+fn is_subnet_of<const NETWORK_FIRST: bool>(
+    args: &VectorCollection,
+    output: Vector<'_, bool>,
+) -> Result<()> {
     let input = binary::<InetStorage, InetStorage>(args)?;
-    rows::write_values(output, zip(&input), |(inet, network)| {
-        Ok(Some(
-            IpAddress::try_from(inet)?.is_subnet_of(IpAddress::try_from(network)?),
-        ))
-    })
-}
-
-fn contains(args: &VectorCollection, output: Vector<'_, bool>) -> Result<()> {
-    let input = binary::<InetStorage, InetStorage>(args)?;
-    rows::write_values(output, zip(&input), |(network, inet)| {
+    rows::write_values(output, zip(&input), |(first, second)| {
+        let (inet, network) = if NETWORK_FIRST {
+            (second, first)
+        } else {
+            (first, second)
+        };
         Ok(Some(
             IpAddress::try_from(inet)?.is_subnet_of(IpAddress::try_from(network)?),
         ))
@@ -123,28 +122,33 @@ fn register_scalar<O: WritableNativeElement + 'static>(
         .register(extension)
 }
 
+fn inet_param(name: &str, inet: &LogicalType) -> FunctionParameter {
+    FunctionParameter::with_type(name, inet.clone())
+}
+
 /// Register all scalar functions; `INET` must be registered first.
 pub(crate) fn register(extension: &Extension) -> Result<()> {
     let inet = inet::logical_type(extension)?;
-    let varchar = String::logical_type(extension)?;
-    let boolean = bool::logical_type(extension)?;
+    register_inet_functions(extension, &inet)?;
+    register_offset_operators(extension, &inet)?;
+    register_subnet_operators(extension, &inet)?;
+    register_html_functions(extension)
+}
 
-    let inet_param = |name: &str| FunctionParameter::with_type(name, inet.clone());
-    let text_param = || FunctionParameter::new::<String>("text");
-
+fn register_inet_functions(extension: &Extension, inet: &LogicalType) -> Result<()> {
     register_scalar(
         extension,
         "host",
         "Returns the IP address without its network prefix.",
-        vec![inet_param("inet")],
-        &varchar,
+        vec![inet_param("inet", inet)],
+        &String::logical_type(extension)?,
         host,
     )?;
     register_scalar(
         extension,
         "family",
         "Returns the IP version of the address: 4 or 6.",
-        vec![inet_param("inet")],
+        vec![inet_param("inet", inet)],
         &u8::logical_type(extension)?,
         family,
     )?;
@@ -152,34 +156,42 @@ pub(crate) fn register(extension: &Extension) -> Result<()> {
         extension,
         "netmask",
         "Returns the network mask of the address.",
-        vec![inet_param("inet")],
-        &inet,
+        vec![inet_param("inet", inet)],
+        inet,
         netmask,
     )?;
     register_scalar(
         extension,
         "network",
         "Returns the network part of the address.",
-        vec![inet_param("inet")],
-        &inet,
+        vec![inet_param("inet", inet)],
+        inet,
         network,
     )?;
     register_scalar(
         extension,
         "broadcast",
         "Returns the broadcast address of the network.",
-        vec![inet_param("inet")],
-        &inet,
+        vec![inet_param("inet", inet)],
+        inet,
         broadcast,
-    )?;
+    )
+}
 
-    let offset_params = || vec![inet_param("inet"), FunctionParameter::new::<i128>("offset")];
+fn register_offset_operators(extension: &Extension, inet: &LogicalType) -> Result<()> {
+    let offset_params = || {
+        vec![
+            inet_param("inet", inet),
+            FunctionParameter::new::<i128>("offset"),
+        ]
+    };
+
     register_scalar(
         extension,
         "+",
         "Adds an offset to the IP address.",
         offset_params(),
-        &inet,
+        inet,
         add,
     )?;
     register_scalar(
@@ -187,9 +199,13 @@ pub(crate) fn register(extension: &Extension) -> Result<()> {
         "-",
         "Subtracts an offset from the IP address.",
         offset_params(),
-        &inet,
+        inet,
         subtract,
-    )?;
+    )
+}
+
+fn register_subnet_operators(extension: &Extension, inet: &LogicalType) -> Result<()> {
+    let boolean = bool::logical_type(extension)?;
 
     for name in ["<<=", "subnet_contained_by_or_equals"] {
         let description =
@@ -198,9 +214,9 @@ pub(crate) fn register(extension: &Extension) -> Result<()> {
             extension,
             name,
             description,
-            vec![inet_param("inet"), inet_param("network")],
+            vec![inet_param("inet", inet), inet_param("network", inet)],
             &boolean,
-            contained_by,
+            is_subnet_of::<false>,
         )?;
     }
     for name in [">>=", "subnet_contains_or_equals"] {
@@ -209,11 +225,17 @@ pub(crate) fn register(extension: &Extension) -> Result<()> {
             extension,
             name,
             description,
-            vec![inet_param("network"), inet_param("inet")],
+            vec![inet_param("network", inet), inet_param("inet", inet)],
             &boolean,
-            contains,
+            is_subnet_of::<true>,
         )?;
     }
+    Ok(())
+}
+
+fn register_html_functions(extension: &Extension) -> Result<()> {
+    let varchar = String::logical_type(extension)?;
+    let text_param = || FunctionParameter::new::<String>("text");
 
     register_scalar(
         extension,

@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::net::Ipv4Addr;
+use std::ops::Range;
 use std::str::FromStr;
 
 /// The address family of an [`IpAddress`].
@@ -44,40 +45,6 @@ pub struct IpAddress {
     prefix: u8,
 }
 
-/// A string that is not a valid IP address.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ParseError(&'static str);
-
-impl fmt::Display for ParseError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.0)
-    }
-}
-
-impl std::error::Error for ParseError {}
-
-/// An offset that moves an address outside its family's address space.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OffsetError {
-    Overflow,
-    Underflow,
-    Ipv4OutOfRange { address: IpAddress, offset: u128 },
-}
-
-impl fmt::Display for OffsetError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            OffsetError::Overflow => f.write_str("Overflow in addition"),
-            OffsetError::Underflow => f.write_str("Overflow in subtraction"),
-            OffsetError::Ipv4OutOfRange { address, offset } => {
-                write!(f, "Cannot add {offset} to IPv4 Address {}", address.host())
-            }
-        }
-    }
-}
-
-impl std::error::Error for OffsetError {}
-
 impl IpAddress {
     /// Return `None` if the address or prefix does not fit the family.
     pub fn new(family: Family, address: u128, prefix: u8) -> Option<Self> {
@@ -103,7 +70,10 @@ impl IpAddress {
     /// The same address as a single host, without a network prefix.
     #[must_use]
     pub fn host(self) -> Self {
-        self.with_prefix(self.family.bits())
+        Self {
+            prefix: self.family.bits(),
+            ..self
+        }
     }
 
     /// The mask selecting the network bits, such as `255.255.255.0/24`.
@@ -153,6 +123,7 @@ impl IpAddress {
                 .checked_sub(distance)
                 .ok_or(OffsetError::Underflow)?
         };
+
         if address > self.family.max_address() {
             return Err(OffsetError::Ipv4OutOfRange {
                 address: self,
@@ -170,11 +141,41 @@ impl IpAddress {
     fn with_address(self, address: u128) -> Self {
         Self { address, ..self }
     }
+}
 
-    fn with_prefix(self, prefix: u8) -> Self {
-        Self { prefix, ..self }
+/// A string that is not a valid IP address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParseError(&'static str);
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
     }
 }
+
+impl std::error::Error for ParseError {}
+
+/// An offset that moves an address outside its family's address space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OffsetError {
+    Overflow,
+    Underflow,
+    Ipv4OutOfRange { address: IpAddress, offset: u128 },
+}
+
+impl fmt::Display for OffsetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OffsetError::Overflow => f.write_str("Overflow in addition"),
+            OffsetError::Underflow => f.write_str("Overflow in subtraction"),
+            OffsetError::Ipv4OutOfRange { address, offset } => {
+                write!(f, "Cannot add {offset} to IPv4 Address {}", address.host())
+            }
+        }
+    }
+}
+
+impl std::error::Error for OffsetError {}
 
 impl FromStr for IpAddress {
     type Err = ParseError;
@@ -235,6 +236,7 @@ fn parse_ipv4(text: &[u8]) -> Result<IpAddress, ParseError> {
                 .strip_prefix(b".")
                 .ok_or(ParseError("Expected a dot"))?;
         }
+
         let (digits, after) = split_while(rest, u8::is_ascii_digit);
         if digits.is_empty() {
             return Err(ParseError("Expected a number"));
@@ -244,6 +246,7 @@ fn parse_ipv4(text: &[u8]) -> Result<IpAddress, ParseError> {
         address = address << 8 | u32::from(value);
         rest = after;
     }
+
     let prefix = parse_prefix(rest, Family::V4, ParseError("Expected a slash"))?;
     Ok(IpAddress {
         family: Family::V4,
@@ -262,82 +265,100 @@ fn parse_ipv6(text: &[u8]) -> Result<IpAddress, ParseError> {
         return Err(ParseError("Expected 8 sets of 4 hex digits."));
     }
 
-    let mut groups = [0u16; IPV6_GROUPS];
-    let mut count = 0;
-    // The number of groups parsed before `::`.
-    let mut gap = None;
-    let mut rest = text;
-
-    while count < IPV6_GROUPS && !matches!(rest, [] | [b'/', ..]) {
-        let (hex, after) = split_while(rest, u8::is_ascii_hexdigit);
-        if hex.len() > 4 {
-            return Err(ParseError("Expected 4 or fewer hex digits"));
-        }
-        if after.first() == Some(&b'.') {
-            let (ipv4, after) = split_while(rest, |byte| byte.is_ascii_digit() || *byte == b'.');
-            if !matches!(after, [] | [b'/', ..]) || count + 2 > IPV6_GROUPS {
-                return Err(ParseError(
-                    "IPv4 format can only be used for the final 2 quibbles.",
-                ));
-            }
-            let ipv4 = parse_ipv4(ipv4)?.address;
-            groups[count] = (ipv4 >> 16) as u16;
-            groups[count + 1] = ipv4 as u16;
-            count += 2;
-            rest = after;
-            continue;
-        }
-        if !matches!(after, [] | [b':' | b'/', ..]) {
-            return Err(ParseError("Unexpected character found"));
-        }
-        if !hex.is_empty() {
-            groups[count] = hex.iter().fold(0, |group, digit| {
-                group << 4 | (*digit as char).to_digit(16).unwrap() as u16
-            });
-            count += 1;
-        }
-        rest = after;
-        if rest.starts_with(b"::") {
-            if gap.is_some() {
-                return Err(ParseError("Encountered more than one double-colon"));
-            }
-            if rest.starts_with(b":::") {
-                return Err(ParseError("Encountered more than two consecutive colons"));
-            }
-            gap = Some(count);
-            rest = &rest[1..];
-        }
-        if let [b':', after @ ..] = rest {
-            rest = after;
-        }
-    }
-
+    let (groups, rest) = Ipv6Groups::parse(text)?;
     // Text other than a prefix only remains after eight groups.
     let prefix = parse_prefix(rest, Family::V6, ParseError("Unexpected extra characters"))?;
-    if count < IPV6_GROUPS && gap.is_none() {
+    if groups.count < IPV6_GROUPS && groups.gap.is_none() {
         return Err(ParseError("Expected 8 sets of 4 hex digits."));
     }
-
-    let missing = IPV6_GROUPS - count;
-    if gap.is_some() && missing == 0 {
+    if groups.gap.is_some() && groups.count == IPV6_GROUPS {
         return Err(ParseError("Invalid double-colon, too many hex digits."));
     }
-    let address = groups[..count]
-        .iter()
-        .enumerate()
-        .fold(0u128, |address, (index, group)| {
-            let position = if gap.is_some_and(|gap| index >= gap) {
-                index + missing
-            } else {
-                index
-            };
-            address | u128::from(*group) << (16 * (IPV6_GROUPS - 1 - position))
-        });
     Ok(IpAddress {
         family: Family::V6,
-        address,
+        address: groups.address(),
         prefix,
     })
+}
+
+struct Ipv6Groups {
+    groups: [u16; IPV6_GROUPS],
+    count: usize,
+    // The number of groups parsed before `::`.
+    gap: Option<usize>,
+}
+
+impl Ipv6Groups {
+    fn parse(text: &[u8]) -> Result<(Self, &[u8]), ParseError> {
+        let mut groups = [0u16; IPV6_GROUPS];
+        let mut count = 0;
+        let mut gap = None;
+        let mut rest = text;
+
+        while count < IPV6_GROUPS && !matches!(rest, [] | [b'/', ..]) {
+            let (hex, after) = split_while(rest, u8::is_ascii_hexdigit);
+            if hex.len() > 4 {
+                return Err(ParseError("Expected 4 or fewer hex digits"));
+            }
+            if after.first() == Some(&b'.') {
+                let (ipv4, after) = parse_embedded_ipv4(rest, count)?;
+                groups[count] = (ipv4 >> 16) as u16;
+                groups[count + 1] = ipv4 as u16;
+                count += 2;
+                rest = after;
+                continue;
+            }
+            if !matches!(after, [] | [b':' | b'/', ..]) {
+                return Err(ParseError("Unexpected character found"));
+            }
+            if !hex.is_empty() {
+                groups[count] = hex.iter().fold(0, |group, digit| {
+                    group << 4 | (*digit as char).to_digit(16).unwrap() as u16
+                });
+                count += 1;
+            }
+            rest = after;
+            if rest.starts_with(b"::") {
+                if gap.is_some() {
+                    return Err(ParseError("Encountered more than one double-colon"));
+                }
+                if rest.starts_with(b":::") {
+                    return Err(ParseError("Encountered more than two consecutive colons"));
+                }
+                gap = Some(count);
+                rest = &rest[1..];
+            }
+            if let [b':', after @ ..] = rest {
+                rest = after;
+            }
+        }
+        Ok((Self { groups, count, gap }, rest))
+    }
+
+    fn address(&self) -> u128 {
+        let missing = IPV6_GROUPS - self.count;
+        self.groups[..self.count]
+            .iter()
+            .enumerate()
+            .fold(0u128, |address, (index, group)| {
+                let position = if self.gap.is_some_and(|gap| index >= gap) {
+                    index + missing
+                } else {
+                    index
+                };
+                address | u128::from(*group) << (16 * (IPV6_GROUPS - 1 - position))
+            })
+    }
+}
+
+fn parse_embedded_ipv4(text: &[u8], count: usize) -> Result<(u128, &[u8]), ParseError> {
+    let (ipv4, after) = split_while(text, |byte| byte.is_ascii_digit() || *byte == b'.');
+    if !matches!(after, [] | [b'/', ..]) || count + 2 > IPV6_GROUPS {
+        return Err(ParseError(
+            "IPv4 format can only be used for the final 2 quibbles.",
+        ));
+    }
+    Ok((parse_ipv4(ipv4)?.address, after))
 }
 
 impl fmt::Display for IpAddress {
@@ -359,30 +380,9 @@ fn write_ipv6(f: &mut fmt::Formatter<'_>, address: u128) -> fmt::Result {
     let groups: [u16; IPV6_GROUPS] =
         std::array::from_fn(|index| (address >> (16 * (IPV6_GROUPS - 1 - index))) as u16);
 
-    let mut zeros = 0..0;
-    let mut start = 0;
-    while start < IPV6_GROUPS {
-        let len = groups[start..]
-            .iter()
-            .take_while(|group| **group == 0)
-            .count();
-        if len > 1 && len > zeros.len() {
-            zeros = start..start + len;
-        }
-        start += len.max(1);
-    }
-
-    let embeds_ipv4 = zeros.start == 0
-        && match zeros.end {
-            // IPv4-compatible (deprecated); a final group of 1 stays hex.
-            6 => groups[7] != 1,
-            // IPv4-mapped.
-            5 => groups[5] == 0xffff,
-            // IPv4-translated.
-            4 => groups[4] == 0xffff && groups[5] == 0,
-            _ => false,
-        };
-    let hex_groups = if embeds_ipv4 { 6 } else { IPV6_GROUPS };
+    let zeros = longest_zero_run(&groups);
+    let ipv4_tail = embeds_ipv4(&groups, &zeros);
+    let hex_groups = if ipv4_tail { 6 } else { IPV6_GROUPS };
 
     let mut index = 0;
     while index < hex_groups {
@@ -397,13 +397,42 @@ fn write_ipv6(f: &mut fmt::Formatter<'_>, address: u128) -> fmt::Result {
         write!(f, "{:x}", groups[index])?;
         index += 1;
     }
-    if embeds_ipv4 {
+    if ipv4_tail {
         if hex_groups != zeros.end {
             f.write_str(":")?;
         }
         write!(f, "{}", Ipv4Addr::from(address as u32))?;
     }
     Ok(())
+}
+
+fn longest_zero_run(groups: &[u16; IPV6_GROUPS]) -> Range<usize> {
+    let mut zeros = 0..0;
+    let mut start = 0;
+    while start < IPV6_GROUPS {
+        let len = groups[start..]
+            .iter()
+            .take_while(|group| **group == 0)
+            .count();
+        if len > 1 && len > zeros.len() {
+            zeros = start..start + len;
+        }
+        start += len.max(1);
+    }
+    zeros
+}
+
+fn embeds_ipv4(groups: &[u16; IPV6_GROUPS], zeros: &Range<usize>) -> bool {
+    zeros.start == 0
+        && match zeros.end {
+            // IPv4-compatible (deprecated); a final group of 1 stays hex.
+            6 => groups[7] != 1,
+            // IPv4-mapped.
+            5 => groups[5] == 0xffff,
+            // IPv4-translated.
+            4 => groups[4] == 0xffff && groups[5] == 0,
+            _ => false,
+        }
 }
 
 #[cfg(test)]
