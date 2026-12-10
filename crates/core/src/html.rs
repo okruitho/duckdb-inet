@@ -29,7 +29,7 @@ pub struct Escape<'a> {
 
 impl Escape<'_> {
     /// Write the escaped text to `out`; for a `String` this avoids `Display`'s dynamic dispatch.
-    pub fn write_to(&self, f: &mut impl Write) -> fmt::Result {
+    pub fn write_to(&self, out: &mut impl Write) -> fmt::Result {
         let mut unescaped = 0;
         for (index, byte) in self.text.bytes().enumerate() {
             let replacement = match byte {
@@ -40,11 +40,11 @@ impl Escape<'_> {
                 b'\'' if self.quote => "&#x27;",
                 _ => continue,
             };
-            f.write_str(&self.text[unescaped..index])?;
-            f.write_str(replacement)?;
+            out.write_str(&self.text[unescaped..index])?;
+            out.write_str(replacement)?;
             unescaped = index + 1;
         }
-        f.write_str(&self.text[unescaped..])
+        out.write_str(&self.text[unescaped..])
     }
 }
 
@@ -60,23 +60,23 @@ pub struct Unescape<'a>(&'a str);
 
 impl Unescape<'_> {
     /// Write the decoded text to `out`; for a `String` this avoids `Display`'s dynamic dispatch.
-    pub fn write_to(&self, f: &mut impl Write) -> fmt::Result {
+    pub fn write_to(&self, out: &mut impl Write) -> fmt::Result {
         let mut rest = self.0;
         while let Some(ampersand) = rest.find('&') {
-            f.write_str(&rest[..ampersand])?;
+            out.write_str(&rest[..ampersand])?;
             let reference = &rest[ampersand + 1..];
             rest = if let Some((code_point, len)) = numeric_reference(reference) {
-                write_code_point(f, code_point)?;
+                write_code_point(out, code_point)?;
                 &reference[len..]
             } else if let Some((text, len)) = named_reference(reference) {
-                f.write_str(text)?;
+                out.write_str(text)?;
                 &reference[len..]
             } else {
-                f.write_char('&')?;
+                out.write_char('&')?;
                 reference
             };
         }
-        f.write_str(rest)
+        out.write_str(rest)
     }
 }
 
