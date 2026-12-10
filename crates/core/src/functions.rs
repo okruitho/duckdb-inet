@@ -205,6 +205,7 @@ fn register_offset_operators(extension: &Extension, inet: &LogicalType) -> Resul
 
 fn register_subnet_operators(extension: &Extension, inet: &LogicalType) -> Result<()> {
     let boolean = bool::logical_type(extension)?;
+
     for name in ["<<=", "subnet_contained_by_or_equals"] {
         let description =
             "Returns whether the first network is contained by or equal to the second.";

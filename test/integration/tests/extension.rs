@@ -231,6 +231,7 @@ fn legacy_physical_layout_fixture() {
             (2, i128::MAX, 128),
         ];
         let insert = "INSERT INTO fixture VALUES ($1, {'ip_type': $2, 'address': $3, 'mask': $4})";
+
         for (id, (ip_type, address, mask)) in (0_i32..).zip(rows) {
             connection
                 .execute(
@@ -300,6 +301,7 @@ fn generate_cases() -> Vec<Case> {
     let mut cases = Vec::new();
     for bits in [32_u32, 128] {
         let max = u128::MAX >> (128 - bits);
+
         for index in 0..2500 {
             let address = match index {
                 0 => 0,

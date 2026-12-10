@@ -45,40 +45,6 @@ pub struct IpAddress {
     prefix: u8,
 }
 
-/// A string that is not a valid IP address.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ParseError(&'static str);
-
-impl fmt::Display for ParseError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.0)
-    }
-}
-
-impl std::error::Error for ParseError {}
-
-/// An offset that moves an address outside its family's address space.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OffsetError {
-    Overflow,
-    Underflow,
-    Ipv4OutOfRange { address: IpAddress, offset: u128 },
-}
-
-impl fmt::Display for OffsetError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            OffsetError::Overflow => f.write_str("Overflow in addition"),
-            OffsetError::Underflow => f.write_str("Overflow in subtraction"),
-            OffsetError::Ipv4OutOfRange { address, offset } => {
-                write!(f, "Cannot add {offset} to IPv4 Address {}", address.host())
-            }
-        }
-    }
-}
-
-impl std::error::Error for OffsetError {}
-
 impl IpAddress {
     /// Return `None` if the address or prefix does not fit the family.
     pub fn new(family: Family, address: u128, prefix: u8) -> Option<Self> {
@@ -157,6 +123,7 @@ impl IpAddress {
                 .checked_sub(distance)
                 .ok_or(OffsetError::Underflow)?
         };
+
         if address > self.family.max_address() {
             return Err(OffsetError::Ipv4OutOfRange {
                 address: self,
@@ -175,6 +142,40 @@ impl IpAddress {
         Self { address, ..self }
     }
 }
+
+/// A string that is not a valid IP address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParseError(&'static str);
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+/// An offset that moves an address outside its family's address space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OffsetError {
+    Overflow,
+    Underflow,
+    Ipv4OutOfRange { address: IpAddress, offset: u128 },
+}
+
+impl fmt::Display for OffsetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OffsetError::Overflow => f.write_str("Overflow in addition"),
+            OffsetError::Underflow => f.write_str("Overflow in subtraction"),
+            OffsetError::Ipv4OutOfRange { address, offset } => {
+                write!(f, "Cannot add {offset} to IPv4 Address {}", address.host())
+            }
+        }
+    }
+}
+
+impl std::error::Error for OffsetError {}
 
 impl FromStr for IpAddress {
     type Err = ParseError;
@@ -235,6 +236,7 @@ fn parse_ipv4(text: &[u8]) -> Result<IpAddress, ParseError> {
                 .strip_prefix(b".")
                 .ok_or(ParseError("Expected a dot"))?;
         }
+
         let (digits, after) = split_while(rest, u8::is_ascii_digit);
         if digits.is_empty() {
             return Err(ParseError("Expected a number"));
@@ -244,6 +246,7 @@ fn parse_ipv4(text: &[u8]) -> Result<IpAddress, ParseError> {
         address = address << 8 | u32::from(value);
         rest = after;
     }
+
     let prefix = parse_prefix(rest, Family::V4, ParseError("Expected a slash"))?;
     Ok(IpAddress {
         family: Family::V4,
